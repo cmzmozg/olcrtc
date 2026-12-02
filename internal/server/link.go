@@ -19,13 +19,9 @@ func (s *Server) bringUpLink(ctx context.Context, cfg Config, cancel context.Can
 		Provider: cfg.Provider, RoomURL: cfg.RoomURL, Engine: cfg.Engine,
 		URL: cfg.URL, Token: cfg.Token, ProviderToken: cfg.ProviderToken,
 		ChannelID: cfg.ChannelID, DNSServer: s.dnsServer, DTLSProfile: cfg.DTLSProfile,
-		Options: cfg.TransportOptions, Traffic: cfg.Traffic,
-	}, tunnelcore.LinkRoleConfig{
-		OnData: s.onData, OnPeerData: s.onPeerData, Resolver: s.resolver,
-		OnDatagram: s.onDatagram, OnPeerDatagram: s.onPeerDatagram,
-		ProxyAddr: s.socksProxyAddr, ProxyPort: s.socksProxyPort,
-		UDPReadBuffer: 1 << 20, // ai-generated: absorb measured WebRTC receive bursts on the server.
-	})
+		ICELocalIP: cfg.ICELocalIP, // ai-generated (net.ice_local_ip)
+		Options:    cfg.TransportOptions, Traffic: cfg.Traffic,
+	}, s.linkRole())
 	ln, err := transport.New(ctx, cfg.Transport, linkCfg)
 	if err != nil {
 		return fmt.Errorf("failed to create transport: %w", err)
@@ -74,7 +70,7 @@ func (s *Server) bringUpLink(ctx context.Context, cfg Config, cancel context.Can
 }
 
 func (s *Server) installSession() {
-	group := muxconn.NewPinGroup(s.keys.Ring())
+	group := muxconn.NewPinGroupFrom(s.ring)
 	pair, err := tunnelcore.NewSessionPairGrouped(s.ln, group, tunnelcore.ServerRole)
 	if pair == nil {
 		logger.Warnf("smux server init failed: %v", err)
@@ -99,7 +95,7 @@ func (s *Server) installControlSession(ctx context.Context) {
 		s.installPeerLanePlane()
 		return
 	}
-	group := muxconn.NewPinGroup(s.keys.Ring())
+	group := muxconn.NewPinGroupFrom(s.ring)
 	conn, session, err := tunnelcore.NewControlSessionGrouped(s.ln, group, tunnelcore.ServerRole)
 	if err != nil {
 		logger.Warnf("control smux server init failed (peer-routing): %v", err)
@@ -173,6 +169,15 @@ func (s *Server) handleReconnect(ctx context.Context) {
 }
 
 func (s *Server) reinstallSession(ctx context.Context, dead *smux.Session) {
+	s.reinstallSessionFor(ctx, dead, "reconnect")
+}
+
+// reinstallSessionFor is reinstallSession, reporting the session it replaces
+// closed for reason.
+//
+// ai-generated: split out of reinstallSession as it was, for the reason (ring
+// reload on SIGHUP).
+func (s *Server) reinstallSessionFor(ctx context.Context, dead *smux.Session, reason string) {
 	if s.peerLn != nil {
 		s.reinstallPeerRouting(ctx)
 		return
@@ -201,7 +206,7 @@ func (s *Server) reinstallSession(ctx context.Context, dead *smux.Session) {
 	s.sessMu.RUnlock()
 	// A fresh group per generation: the peer that comes back may hold
 	// another key than the one that left.
-	group := muxconn.NewPinGroup(s.keys.Ring())
+	group := muxconn.NewPinGroupFrom(s.ring)
 	replacement, err := tunnelcore.NewSessionPairGrouped(s.ln, group, tunnelcore.ServerRole)
 	if replacement == nil {
 		logger.Warnf("smux server re-init failed: %v", err)
@@ -210,7 +215,7 @@ func (s *Server) reinstallSession(ctx context.Context, dead *smux.Session) {
 	if err != nil {
 		logger.Warnf("control smux server re-init failed: %v", err)
 	}
-	if !s.swapSession(dead, replacement, group) {
+	if !s.swapSession(dead, replacement, group, reason) {
 		return
 	}
 	if replacement.HasIsolatedControl() {
@@ -288,7 +293,12 @@ func (s *Server) staleReinstall(dead *smux.Session) bool {
 	return dead != nil && dead != s.session && dead != s.controlSess
 }
 
-func (s *Server) swapSession(dead *smux.Session, replacement *tunnelcore.SessionPair, group *muxconn.PinGroup) bool {
+func (s *Server) swapSession(
+	dead *smux.Session,
+	replacement *tunnelcore.SessionPair,
+	group *muxconn.PinGroup,
+	reason string,
+) bool {
 	s.sessMu.Lock()
 	if s.peerLn != nil {
 		s.sessMu.Unlock()
@@ -321,8 +331,8 @@ func (s *Server) swapSession(dead *smux.Session, replacement *tunnelcore.Session
 		_ = oldControl.Close()
 	}
 	if oldSessionID != "" {
-		s.onClose(oldSessionID, "reconnect")
-		s.trackPeerClose(oldSessionID, "reconnect")
+		s.onClose(oldSessionID, reason)
+		s.trackPeerClose(oldSessionID, reason)
 	}
 	s.closeAllUDPFlows()
 	return true
@@ -411,5 +421,19 @@ func (s *Server) shutdown() {
 	s.closeSession()
 	if s.ln != nil {
 		_ = s.ln.Close()
+	}
+}
+
+// linkRole is the server side's part of its link. It asks for no ICE mode: a
+// server joins from a datacenter over UDP, and a room link's hint is for the
+// client side alone (roomhint).
+//
+// ai-generated: this function (moved out of bringUpLink).
+func (s *Server) linkRole() tunnelcore.LinkRoleConfig {
+	return tunnelcore.LinkRoleConfig{
+		OnData: s.onData, OnPeerData: s.onPeerData, Resolver: s.resolver,
+		OnDatagram: s.onDatagram, OnPeerDatagram: s.onPeerDatagram,
+		ProxyAddr: s.socksProxyAddr, ProxyPort: s.socksProxyPort,
+		UDPReadBuffer: 1 << 20, // ai-generated: absorb measured WebRTC receive bursts on the server.
 	}
 }

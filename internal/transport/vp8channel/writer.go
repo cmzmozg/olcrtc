@@ -15,6 +15,9 @@ type writerState struct {
 	idleTicks           int
 	forceKeepaliveEvery int
 	ticksSinceKeepalive int
+	// keyframeGap is the fewest ticks between two keyframes a relay asked
+	// for: one that takes none of them asks without end.
+	keyframeGap int
 	// pendingControl holds a control frame that failed WriteSample and must be
 	// retried on the next tick before consuming more frames.
 	pendingControl *packetBuffer
@@ -43,6 +46,7 @@ func newWriterState(p *streamTransport) *writerState {
 		p:                   p,
 		keepaliveEvery:      max(int(keepaliveIdlePeriod/p.frameInterval), 1),
 		forceKeepaliveEvery: max(int(forceKeepalivePeriod/p.frameInterval), 1),
+		keyframeGap:         max(int(keyframeRequestGap/p.frameInterval), 1),
 		data: dataLane{
 			out: p.data.out, acks: p.data.acks, conn: p.dataConn, window: p.dataWindow, srtt: p.dataSRTT,
 			kick: p.data.kick, name: "data", path: &p.path,
@@ -78,9 +82,20 @@ func (w *writerState) writeSample(data []byte) bool {
 //
 // ai-generated: the write split out into writeSampleHeld.
 func (p *streamTransport) writeSampleLocked(data []byte) bool {
+	return p.writeLocked(data, false)
+}
+
+// writeKeyframeLocked writes a frame the relay has to count as a keyframe:
+// the periodic one that keeps it forwarding, and the answer to its request.
+// On the transport's own VP8 every frame is one already.
+func (p *streamTransport) writeKeyframeLocked(data []byte) bool {
+	return p.writeLocked(data, true)
+}
+
+func (p *streamTransport) writeLocked(data []byte, keyframe bool) bool {
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
-	return p.writeSampleHeld(data)
+	return p.writeSampleHeld(data, keyframe)
 }
 
 // writeAligned lays tx out for the stride pion gives the next sample and
@@ -91,7 +106,7 @@ func (p *streamTransport) writeSampleLocked(data []byte) bool {
 func (p *streamTransport) writeAligned(tx *alignedTx) bool {
 	p.writeMu.Lock()
 	defer p.writeMu.Unlock()
-	if !p.writeSampleHeld(tx.layout(p.vp8.stride())) {
+	if !p.writeSampleHeld(tx.layout(p.vp8.stride()), false) {
 		return false
 	}
 	tx.ready = false
@@ -101,7 +116,14 @@ func (p *streamTransport) writeAligned(tx *alignedTx) bool {
 // writeSampleHeld writes one sample; the caller holds writeMu.
 //
 // ai-generated: split out of writeSampleLocked (aligned frames).
-func (p *streamTransport) writeSampleHeld(data []byte) bool {
+func (p *streamTransport) writeSampleHeld(data []byte, keyframe bool) bool {
+	// A carrier that is not the transport's own VP8 re-heads the frame for
+	// its track. The payloader copies the sample before WriteSample returns,
+	// so one buffer serves every write.
+	if p.carrier != nil && p.carrier.dress != nil {
+		p.dressBuf = p.carrier.dress(p.dressBuf, data, keyframe)
+		data = p.dressBuf
+	}
 	// ai-generated: the charge and the written result (olcrtc#26). Every
 	// sample this transport publishes passes here, so this is where the rate
 	// the relay sees is counted - control frames and keepalives included,
@@ -135,12 +157,31 @@ func (p *streamTransport) readyToSend(frame []byte) bool {
 // track to subscribers. The periodic bare keyframe keeps the SFU's decoder
 // satisfied.
 //
-// ai-generated: writeKeepalive, with the aligned capability.
+// A relay that asks for one (requestKeyframe) is answered on the next tick
+// rather than at the next beat, keyframeGap ticks after the last at the
+// soonest: until it has a keyframe it forwards nothing of the track.
+//
+// ai-generated: writeKeepalive with aligned capability and keyframe requests.
 func (w *writerState) forceKeepalive() {
 	w.ticksSinceKeepalive++
-	if w.ticksSinceKeepalive >= w.forceKeepaliveEvery {
-		w.ticksSinceKeepalive = 0
-		w.p.writeKeepalive()
+	due := w.ticksSinceKeepalive >= w.forceKeepaliveEvery
+	if !due && w.ticksSinceKeepalive >= w.keyframeGap && w.p.keyframeWanted.Load() {
+		due = true
+	}
+	if !due {
+		return
+	}
+	w.p.keyframeWanted.Store(false)
+	w.ticksSinceKeepalive = 0
+	w.p.writeKeepalive()
+}
+
+// requestKeyframe is the relay asking for a keyframe. Only a carrier whose
+// relay asks this way answers; on the others the two-second beat is all there
+// is, as before.
+func (p *streamTransport) requestKeyframe() {
+	if p.carrier.answersKeyframeRequests() {
+		p.keyframeWanted.Store(true)
 	}
 }
 
@@ -318,10 +359,10 @@ func (p *streamTransport) writeKeepalive() {
 	var frame [epochHdrLen + len(alignedCapMagic)]byte
 	hdr := p.epochHeader()
 	size := copy(frame[:], hdr[:])
-	if !p.legacyWire {
+	if !p.legacyWire && (p.carrier == nil || p.carrier.dress == nil) {
 		size += copy(frame[size:], alignedCapMagic[:])
 	}
-	_ = p.writeSampleLocked(frame[:size])
+	_ = p.writeKeyframeLocked(frame[:size])
 }
 
 // dataConn is the single-peer data plane's KCP conn, nil while the plane is

@@ -48,6 +48,7 @@ func TestRevokedKeyCutsItsPeersOffAndNoOthers(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.keys = keys
+	s.ring = keys.RingSource()
 	entries := keys.Ring().Entries()
 	kept := s.peerSessionIn("peer-kept", muxconn.PrePinned(entries[0].Keys, entries[0].KeyID))
 	s.peerSessionIn("peer-cut", muxconn.PrePinned(entries[1].Keys, entries[1].KeyID))

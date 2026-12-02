@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -57,13 +58,18 @@ type Server struct {
 	baseCtx context.Context //nolint:containedctx // server-lifetime context for reconnect goroutines
 	ln      transport.Transport
 	peerLn  transport.PeerTransport
-	// keys holds every key a peer may pair under; group is the pin group of
-	// the current single-link session generation (nil in peer routing).
-	// ai-generated: keys in place of a fixed ring (panel).
+	// keys holds the panel's live key source when cfg.KeySource is set; ring
+	// holds every key a peer may pair under, replaced in place by a key ring
+	// reload (reload.go) or panel Keys.Set; group is the pin group of the
+	// current single-link session generation (nil in peer routing).
+	// ai-generated: keys beside ring (panel + ring reload).
 	keys  *Keys
+	ring  *muxconn.RingSource
 	group *muxconn.PinGroup
 	pair  *tunnelcore.SessionPair
 	conn  *muxconn.Conn
+	// reloadMu serves one key ring reload at a time (reload.go).
+	reloadMu sync.Mutex
 
 	controlConn *muxconn.Conn
 	session     *smux.Session
@@ -100,6 +106,10 @@ type Server struct {
 	// onLink hears every carrier-session transition; nil for none.
 	// ai-generated (panel).
 	onLink func(LinkState)
+	// access writes the access lines of the streams and UDP flows the server
+	// opens (access.go); nil when Config.AccessLog is empty, which is the
+	// server as it was. ai-generated: the field (access_log).
+	access *accessLog
 
 	// unsafeAllowPrivateTargets lifts the egress policy (blockedRanges) for
 	// TCP CONNECT and UDP flows alike; tests only. dialTarget dials a
@@ -149,9 +159,17 @@ type Config struct {
 	KeySource   *Keys
 	Meter       *Meter
 	OnLinkState func(LinkState)
+	// Reload, when set, lets the running server take a new key ring in place:
+	// see KeyReload. ai-generated: the field (ring reload on SIGHUP).
+	Reload *KeyReload
 	// StatsListen, when set, serves GET /stats on this loopback address with
 	// per-key byte totals. Empty disables the listener.
 	StatsListen string
+	// AccessLog, when set, is the FIFO the server writes an access line to for
+	// every stream it opens and every new UDP destination of a session, in
+	// Xray's form with the key id as the email. Empty writes nothing.
+	// ai-generated: the field (access_log).
+	AccessLog string
 	// UDPDisabled turns the SOCKS5 UDP relay off; UDPMaxFlows caps concurrent
 	// flows (0 means the default). UnsafeAllowPrivateTargets lets TCP CONNECT
 	// and UDP flows reach loopback, private, link-local and the other blocked
@@ -165,6 +183,7 @@ type Config struct {
 	OLTDisabled      bool
 	DNSServer        string
 	DTLSProfile      engine.DTLSProfile
+	ICELocalIP       netip.Addr // ai-generated: the field (net.ice_local_ip)
 	Resolver         protect.Lookup
 	SOCKSProxyAddr   string
 	SOCKSProxyPort   int
@@ -188,7 +207,7 @@ type Config struct {
 func Run(ctx context.Context, cfg Config) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	keys, err := setupKeys(cfg)
+	ring, err := setupRingSource(cfg)
 	if err != nil {
 		return fmt.Errorf("setup key ring: %w", err)
 	}
@@ -213,7 +232,8 @@ func Run(ctx context.Context, cfg Config) error {
 		onTraffic = func(string, string, uint64, uint64) {}
 	}
 	s := &Server{
-		keys: keys, onLink: cfg.OnLinkState, authHook: hook, onOpen: onOpen, onClose: onClose, onTraffic: onTraffic,
+		keys: cfg.KeySource, ring: ring, onLink: cfg.OnLinkState,
+		authHook: hook, onOpen: onOpen, onClose: onClose, onTraffic: onTraffic,
 		dnsServer: cfg.DNSServer, resolver: tunnelcore.Resolver(cfg.Resolver, cfg.DNSServer),
 		socksProxyAddr: cfg.SOCKSProxyAddr, socksProxyPort: cfg.SOCKSProxyPort,
 		socksProxyUser: cfg.SOCKSProxyUser, socksProxyPass: cfg.SOCKSProxyPass,
@@ -227,9 +247,13 @@ func Run(ctx context.Context, cfg Config) error {
 		unsafeAllowPrivateTargets: cfg.UnsafeAllowPrivateTargets || testhooks.AllowPrivateTargets(),
 		udpFlows:                  make(map[serverUDPKey]*serverUDPFlow),
 	}
+	// ai-generated: the access log, which names a stream's key by the meter's
+	// binding (access_log).
+	s.access = newAccessLog(cfg.AccessLog, cfg.Provider, s.meter.keyOf)
 	defer func() {
 		s.shutdown()
 		s.wg.Wait()
+		s.access.close()
 	}()
 	if cfg.StatsListen != "" {
 		s.serveStats(runCtx, cfg.StatsListen)
@@ -237,15 +261,18 @@ func Run(ctx context.Context, cfg Config) error {
 	if cfg.KeySource != nil { // ai-generated: revocation (panel).
 		s.goTracked(func() { s.watchKeys(runCtx) })
 	}
+	// ai-generated: a reload that fails ends the run with its error, whatever
+	// the run was doing (ring reload on SIGHUP).
+	reloads := s.startKeyReloads(runCtx, cfg.Reload, cancel)
 	if err := s.bringUpLink(runCtx, cfg, cancel); err != nil {
-		return err
+		return reloads.failure(err)
 	}
 	go func() {
 		<-runCtx.Done()
 		s.closeSession()
 	}()
 	s.serve(runCtx)
-	return nil
+	return reloads.failure(nil)
 }
 
 // serveStats exposes per-key byte totals on a loopback endpoint an operator's
@@ -269,15 +296,14 @@ func (s *Server) serveStats(ctx context.Context, addr string) {
 	}()
 }
 
-// setupKeys builds the candidate ring: cfg.KeySource when given, cfg.Keys
-// next, else the single KeyHex as a one-entry ring so a stock config behaves
-// as before.
+// setupRingSource builds the live ring source: cfg.KeySource when given,
+// cfg.Keys next, else the single KeyHex as a one-entry ring so a stock config
+// behaves as before.
 //
-// ai-generated: KeySource and the Keys wrapper (panel); the rest is setupRing
-// as it was.
-func setupKeys(cfg Config) (*Keys, error) {
+// ai-generated: KeySource unified with RingSource (panel + ring reload).
+func setupRingSource(cfg Config) (*muxconn.RingSource, error) {
 	if cfg.KeySource != nil {
-		return cfg.KeySource, nil
+		return cfg.KeySource.RingSource(), nil
 	}
 	if len(cfg.Keys) == 0 {
 		keys, err := tunnelcore.SetupKeySet(cfg.KeyHex, crypto.Server)
@@ -285,11 +311,11 @@ func setupKeys(cfg Config) (*Keys, error) {
 			return nil, fmt.Errorf("single key: %w", err)
 		}
 		id, _ := crypto.KeyIDFromHex(cfg.KeyHex)
-		return staticKeys(crypto.SingleEntry(keys, id)), nil
+		return muxconn.NewRingSource(crypto.SingleEntry(keys, id)), nil
 	}
 	ring, err := crypto.NewKeyRing(cfg.Keys, crypto.Server)
 	if err != nil {
 		return nil, fmt.Errorf("build key ring: %w", err)
 	}
-	return staticKeys(ring), nil
+	return muxconn.NewRingSource(ring), nil
 }

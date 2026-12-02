@@ -1,6 +1,8 @@
 package tunnelcore
 
 import (
+	"net/netip"
+
 	"github.com/openlibrecommunity/olcrtc/internal/engine"
 	"github.com/openlibrecommunity/olcrtc/internal/names"
 	"github.com/openlibrecommunity/olcrtc/internal/protect"
@@ -18,6 +20,7 @@ type LinkConfig struct {
 	ChannelID     string
 	DNSServer     string
 	DTLSProfile   engine.DTLSProfile
+	ICELocalIP    netip.Addr // ai-generated: the field (net.ice_local_ip)
 	Options       transport.Options
 	Traffic       transport.TrafficConfig
 }
@@ -35,6 +38,9 @@ type LinkRoleConfig struct {
 	ProxyAddr           string
 	ProxyPort           int
 	RequireTargetedPeer bool
+	// DefaultICE is the ICE mode this side asks for where a room link carries no
+	// hint (roomhint): the client side TCP, a server nothing. ai-generated.
+	DefaultICE string
 }
 
 // BuildTransportConfig combines shared link settings with role-specific callbacks.
@@ -55,11 +61,13 @@ func BuildTransportConfig(base LinkConfig, role LinkRoleConfig) transport.Config
 		OnPeerDatagram:      role.OnPeerDatagram,
 		DNSServer:           base.DNSServer,
 		DTLSProfile:         base.DTLSProfile,
+		ICELocalIP:          base.ICELocalIP, // ai-generated (net.ice_local_ip)
 		Resolver:            Resolver(role.Resolver, base.DNSServer),
 		UDPReadBuffer:       role.UDPReadBuffer, // ai-generated: preserve the role's UDP budget.
 		ProxyAddr:           role.ProxyAddr,
 		ProxyPort:           role.ProxyPort,
 		RequireTargetedPeer: role.RequireTargetedPeer,
+		DefaultICE:          role.DefaultICE,
 		Options:             base.Options,
 		Traffic:             base.Traffic,
 	}

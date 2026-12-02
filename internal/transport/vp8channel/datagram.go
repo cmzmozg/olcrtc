@@ -150,7 +150,7 @@ func (p *streamTransport) handleDatagramBatchFrame(src uint32, packets [][]byte)
 //
 // ai-generated: the whole function (aligned frames).
 func (p *streamTransport) alignedTo(frame []byte) bool {
-	if p.legacyWire || !alignedFits(frame) {
+	if p.legacyWire || p.vp8 == nil || !alignedFits(frame) {
 		return false
 	}
 	dst := binary.BigEndian.Uint32(frame[dstOff:crcOff])

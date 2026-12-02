@@ -11,6 +11,7 @@ package engine
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"slices"
 	"sync"
 
@@ -61,13 +62,23 @@ type Config struct {
 	// DTLSProfile selects a fixed ClientHello profile for this session;
 	// empty keeps the stock Pion handshake. Validated before dialing.
 	DTLSProfile DTLSProfile
-	ProxyAddr   string
-	ProxyPort   int
+	// ICELocalIP, when valid, is net.ice_local_ip, the address ICE gathers on:
+	// host candidates and the bases of the UDP reflexive and relay ones; TCP and
+	// TLS TURN are dialed by the routing table. What it bounds is the number of
+	// TURN allocations.
+	// Carriers pass it on through Pion().Options.
+	// ai-generated: the field (net.ice_local_ip).
+	ICELocalIP netip.Addr
+	ProxyAddr  string
+	ProxyPort  int
 	// RequireTargetedPeer asks engines that multiplex room-wide messages to
 	// ignore single-peer broadcast frames until the remote has addressed this
 	// session's local epoch.
 	RequireTargetedPeer bool
-	Refresh             func(ctx context.Context) (Credentials, error)
+	// ServerSide is true when the transport above serves many peers (the
+	// server end); false for the client end.
+	ServerSide bool
+	Refresh    func(ctx context.Context) (Credentials, error)
 }
 
 // Session is the engine-level runtime handle. It is shaped to match what
@@ -155,6 +166,24 @@ type PeerRetirer interface {
 type PublishRateLimited interface {
 	// PublishRateLimit is the ceiling in bytes a second, or 0 for none.
 	PublishRateLimit() int
+}
+
+// VideoCodecSelector is implemented by engines whose service forwards video
+// in one codec and not the VP8 a video transport would publish on its own. A
+// transport that dresses its bytes as video asks its session before it builds
+// the track, and builds it in the codec named.
+type VideoCodecSelector interface {
+	// VideoCodec is the MIME type a published track has to carry, e.g.
+	// webrtc.MimeTypeVP9.
+	VideoCodec() string
+}
+
+// KeyframeRequestSource is implemented by engines whose relay asks a
+// publisher for a keyframe (RTCP PLI or FIR) and forwards nothing of its
+// track until one arrives. The handler is called for every request, from the
+// engine's own goroutine; it must not block.
+type KeyframeRequestSource interface {
+	SetKeyframeRequestHandler(cb func())
 }
 
 // VideoTrackCapable is implemented by engines that can exchange video tracks.

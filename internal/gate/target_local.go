@@ -28,6 +28,12 @@ import (
 // shows in no process list and no test log (amendment A2).
 const EnvWBStreamToken = "OLCRTC_GATE_WBSTREAM_TOKEN"
 
+// EnvMaxKeys names the variable the max pair's two calls sessions come
+// from: exactly two comma-separated session keys, the server's first.
+// Like the WB token, the entry reads them into LocalOptions - never a
+// flag - and they join the run's secrets, scrubbed from every log.
+const EnvMaxKeys = "OLCRTC_GATE_MAX_KEYS"
+
 var (
 	// ErrLocalOptions is a local target asked for a plan it cannot run: a
 	// name it does not know, a provider left with no transport, a transport
@@ -37,6 +43,12 @@ var (
 	ErrPairNotCarried = errors.New("pair not carried by the target")
 	// ErrNoWBStreamToken fails every wbstream pair of a run without the
 	// token: a guest cannot be the first participant of an idle WB room.
+	// ErrNoMaxKeys fails every max pair of a run without both session keys:
+	// the two engine sides are two identities, or the SFU's same-uid dedup
+	// tears the pair apart (measured: a newer join of one identity Byes the
+	// older's signaling socket).
+	ErrNoMaxKeys = errors.New("max: " + EnvMaxKeys +
+		" must hold two comma-separated calls session keys, the server's first")
 	ErrNoWBStreamToken = errors.New("wbstream: " + EnvWBStreamToken +
 		" is not set (WB refuses a guest as the first participant of an idle room)")
 	// ErrServerExited is a server that ended before it joined its room.
@@ -56,9 +68,12 @@ const (
 const (
 	providerJitsi      = "jitsi"
 	providerTelemost   = "telemost"
+	providerMTSLink    = "mtslink"
+	providerDion       = "dion"
 	providerVKCalls    = "vkcalls"
 	providerWBStream   = "wbstream"
 	providerSaluteJazz = "salutejazz"
+	providerMAX        = "max"
 
 	transportData  = "datachannel"
 	transportVideo = "videochannel"
@@ -92,10 +107,18 @@ const (
 	privateTargetsEnv = "OLCRTC_TEST_ALLOW_PRIVATE_TARGETS"
 )
 
-// localProviders is every provider the local target carries, in the order a
-// default run walks them (-olcrtc.gate-providers).
+// localProviders is the providers a default run walks, in order
+// (-olcrtc.gate-providers). It is every provider the local target carries
+// but three, whose cells can only fail today. WB Stream closed its beta to
+// its own staff on 2026-10-10 and answers every join of ours 401. Telemost's
+// relay has cut every published track to a trickle since about 2026-10-01
+// (#58), and the platform stopped handing out its lines on 2026-10-18. The
+// MAX account the gate's pair signs in with is locked (2026-10-19). Each is
+// still carried, for the day that changes, and walked when named.
+//
+// ai-generated: Telemost and MAX left out of the default walk.
 func localProviders() []string {
-	return []string{providerJitsi, providerTelemost, providerWBStream, providerSaluteJazz, providerVKCalls}
+	return []string{providerJitsi, providerMTSLink, providerSaluteJazz, providerVKCalls, providerDion}
 }
 
 // transportsOf is which transports a provider carries (amendment A1, the
@@ -117,7 +140,21 @@ func transportsOf(provider string) []string {
 		// spike), so the codec-agnostic videochannel is the proven lane;
 		// vp8channel rides the same publish slot.
 		return []string{transportVP8, transportVideo}
+	case providerMTSLink:
+		// The SFU relays no data between guests and forwards VP9 and H264,
+		// never VP8: vp8channel dresses its frames for it, the other video
+		// transports publish what it does not take.
+		return []string{transportVP8}
+	case providerDion:
+		// DION's guests get media only, and the engine's lane is vp8channel.
+		return []string{transportVP8}
 	case providerSaluteJazz:
+		return []string{transportData}
+	case providerMAX:
+		// The measured lane: the P2P pair's datagram datachannel carried
+		// 2.7-5.7 Mbit/s up and 777 kbit/s down through the room's SFU
+		// relay; a sendable media track the counterparty never answers,
+		// so no video transport (2026-10-18 carrier design, section 4).
 		return []string{transportData}
 	default:
 		return nil
@@ -135,13 +172,21 @@ type LocalOptions struct {
 	TelemostRooms []string // pool: bare ids or room URLs
 	WBStreamRooms []string // pool: bare ids or room URLs
 	VKCallsRooms  []string // pool: VK Calls join links
+	MTSLinkRooms  []string // pool: MTS Link event join links
+	DionRooms     []string // pool: DION join links (https://dion.vc/event/<slug>)
 	// WBStreamToken is the WB account token the server joins with; the
 	// client stays a guest, as the app is. From EnvWBStreamToken.
 	WBStreamToken string
-	RunNumber     int
-	Providers     []string
-	Transports    []string
-	DNS           string // default 8.8.8.8:53
+	// MaxRooms is the pool of max join links (max.ru/joincall/<hash>),
+	// created by the account browser the way the gates' other pools are.
+	MaxRooms []string
+	// MaxKeys are the pair's two calls session keys (server, client), from
+	// EnvMaxKeys; both sides join under identities of their own.
+	MaxKeys    []string
+	RunNumber  int
+	Providers  []string
+	Transports []string
+	DNS        string // default 8.8.8.8:53
 	// DTLSProfile is the dtls.profile every server and client of the run
 	// handshakes with; empty (or off) is the stock handshake.
 	DTLSProfile string
@@ -336,13 +381,17 @@ func (t *LocalTarget) endpoint(ctx context.Context, p Pair) (Endpoint, error) {
 	}
 	// VP8FPS and VP8Batch are the app's vp8channel numbers.
 	return Endpoint{Provider: p.Provider, Transport: p.Transport, Room: room, Key: key, Channel: channel,
-		DNS: t.opts.DNS, VP8FPS: 60, VP8Batch: 64, DTLSProfile: t.opts.DTLSProfile}, nil
+		ClientToken: t.clientToken(p.Provider),
+		DNS:         t.opts.DNS, VP8FPS: 60, VP8Batch: 64, DTLSProfile: t.opts.DTLSProfile}, nil
 }
 
 // room is where the pair's server goes: a fresh room on a Jitsi host that
 // answers, a fresh SaluteJazz room, or the pool entry of the run in the form
 // its provider joins by.
 func (t *LocalTarget) room(ctx context.Context, provider string) (string, error) {
+	if pool, verbatim := t.linkPool(provider); verbatim {
+		return t.poolLink(provider, pool)
+	}
 	switch provider {
 	case providerJitsi:
 		return JitsiRoom(ctx, t.jitsiHosts, t.probe)
@@ -371,25 +420,65 @@ func (t *LocalTarget) room(ctx context.Context, provider string) (string, error)
 			return "", fmt.Errorf("wbstream: %w: the entry names no room id", ErrPoolRoom)
 		}
 		return id, nil
-	case providerVKCalls:
-		// The pool entries are the join links the provider validates
-		// (vk.ru/vk.com /call/join/<id>), taken verbatim.
-		link, err := PoolRoom(t.opts.VKCallsRooms, t.opts.RunNumber)
-		if err != nil {
-			return "", fmt.Errorf("vkcalls: %w", err)
-		}
-		return link, nil
 	default:
 		return "", fmt.Errorf("%w: provider %s", ErrPairNotCarried, provider)
 	}
 }
 
+// linkPool is the pool of a provider whose entries are join links its auth
+// provider reads as they are: vk.ru/vk.com /call/join/<id>,
+// my.mts-link.ru/j/<owner>/<event>, dion.vc/event/<slug>, max.ru/joincall/<hash>.
+func (t *LocalTarget) linkPool(provider string) ([]string, bool) {
+	switch provider {
+	case providerVKCalls:
+		return t.opts.VKCallsRooms, true
+	case providerMTSLink:
+		return t.opts.MTSLinkRooms, true
+	case providerDion:
+		return t.opts.DionRooms, true
+	case providerMAX:
+		return t.opts.MaxRooms, true
+	default:
+		return nil, false
+	}
+}
+
+// poolLink is the run's entry of a link pool. The max pair needs its two
+// session keys first: with one or none it would half-join under one
+// identity, which the SFU's dedup tears apart.
+func (t *LocalTarget) poolLink(provider string, pool []string) (string, error) {
+	if provider == providerMAX && len(t.opts.MaxKeys) != 2 {
+		return "", ErrNoMaxKeys
+	}
+	link, err := PoolRoom(pool, t.opts.RunNumber)
+	if err != nil {
+		return "", fmt.Errorf("%s: %w", provider, err)
+	}
+	return link, nil
+}
+
 // token is the account token the provider's server joins with, if any.
 func (t *LocalTarget) token(provider string) string {
-	if provider != providerWBStream {
+	switch provider {
+	case providerWBStream:
+		return t.opts.WBStreamToken
+	case providerMAX:
+		if len(t.opts.MaxKeys) > 0 {
+			return t.opts.MaxKeys[0]
+		}
+		return ""
+	default:
 		return ""
 	}
-	return t.opts.WBStreamToken
+}
+
+// clientToken is the CLIENT side's provider token; only the max pair runs
+// one (its second identity).
+func (t *LocalTarget) clientToken(provider string) string {
+	if provider == providerMAX && len(t.opts.MaxKeys) > 1 {
+		return t.opts.MaxKeys[1]
+	}
+	return ""
 }
 
 // secrets is what a server's log and errors lose before they leave: the
@@ -397,6 +486,7 @@ func (t *LocalTarget) token(provider string) string {
 // from a secret too, in every form a log writes them (see hostForms).
 func (t *LocalTarget) secrets(ep Endpoint) []string {
 	out := append(ep.Secrets(), t.opts.WBStreamToken)
+	out = append(out, t.opts.MaxKeys...)
 	if len(jitsiHostList(t.opts.JitsiHosts)) > 0 {
 		out = append(out, hostForms(t.jitsiHosts)...) // ai-generated: bare and lowercased too
 	}
