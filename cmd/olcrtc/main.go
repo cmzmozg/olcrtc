@@ -225,7 +225,7 @@ func panelOptions(configPath string, p configpkg.Panel) *panel.Options {
 		store = defaultPanelStore
 	}
 	return &panel.Options{
-		Listen: p.Listen, Path: p.Path, Password: p.Password, PublicURL: p.PublicURL,
+		Listen: p.Listen, Path: p.Path, Password: p.Password,
 		Cert: near(p.Cert), Key: near(p.Key), Store: near(store),
 	}
 }

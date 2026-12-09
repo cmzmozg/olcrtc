@@ -42,12 +42,11 @@ type Room struct {
 	Created   time.Time `json:"created"`
 }
 
-// Client is one user's key. Sub is the token of its subscription link.
+// Client is one user's key.
 type Client struct {
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
 	Key      string    `json:"key"`
-	Sub      string    `json:"sub"`
 	Note     string    `json:"note,omitempty"`
 	Disabled bool      `json:"disabled,omitempty"`
 	Created  time.Time `json:"created"`
@@ -140,7 +139,7 @@ func newID(n int) string {
 }
 
 // cleanName trims name and refuses an empty, long or non-printable one, and
-// one with a link separator: names end up in links and subscriptions.
+// one with a link separator: names end up in links.
 func cleanName(name string) (string, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || len(name) > maxNameLen || strings.ContainsAny(name, "#$%@?<>") ||

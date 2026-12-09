@@ -3,6 +3,7 @@ package main
 // ai-generated: the whole file (the debug pprof listener, cmd/olcrtc).
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/http"
@@ -22,7 +23,9 @@ func servePprof(addr string) (func(), error) {
 	mux.HandleFunc("/debug/pprof/profile", httppprof.Profile)
 	mux.HandleFunc("/debug/pprof/symbol", httppprof.Symbol)
 	mux.HandleFunc("/debug/pprof/trace", httppprof.Trace)
-	ln, err := net.Listen("tcp", addr)
+	// ai-generated: use the context-aware listener API during startup.
+	var listen net.ListenConfig
+	ln, err := listen.Listen(context.Background(), "tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("pprof: listen %s: %w", addr, err)
 	}

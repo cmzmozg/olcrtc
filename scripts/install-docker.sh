@@ -344,7 +344,6 @@ panel:
   store: panel.json
   cert: /etc/olcrtc/panel.crt
   key: /etc/olcrtc/panel.key
-  public_url: "https://$HOST:$PORT"
 EOF
     printf 'Панель: https://%s:%s/%s/\nПароль: %s\n' "$HOST" "$PORT" "$path" "$password" >"$DIR/access.txt"
     chown 10001:10001 "$DIR/data/server.yaml"

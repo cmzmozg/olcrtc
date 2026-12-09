@@ -1,8 +1,7 @@
 // Package panel is the server's web panel: the rooms the server runs, at
-// once, and the clients it lets in, a key each, with the olcrtc:// links and
-// subscriptions that hand them out. It runs in the server process: a room
-// added starts its server at once, a client removed is cut off in every
-// room.
+// once, and the clients it lets in with per-client keys and olcrtc:// links.
+// It runs in the server process: an added room starts at once, and a removed
+// client loses access to every room.
 //
 // ai-generated: the whole package (panel).
 package panel
@@ -46,9 +45,6 @@ type Options struct {
 	Listen, Path, Password string
 	// Cert and Key serve the panel over TLS; required off loopback.
 	Cert, Key string
-	// PublicURL is the base of subscription links; empty takes the address
-	// the panel was reached at.
-	PublicURL string
 	// Store is the JSON file of rooms and clients.
 	Store string
 	// ConfigRoom is the room the config names, nil for none. ConfigKeys are

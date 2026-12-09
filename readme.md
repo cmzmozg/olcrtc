@@ -155,7 +155,7 @@ No server of your own? [ProofKit](https://proofkit.org/?utm_source=github&utm_me
 - [settings.md](docs/settings.md) - compatibility matrix
 - [uri.md](docs/uri.md) - client URI format
 - [sub.md](docs/sub.md) - subscription format
-- [panel.md](docs/panel.md) - server web panel: rooms, keys, links, subscriptions, install
+- [panel.md](docs/panel.md) - server web panel: rooms, keys, links, install
 - [gate.md](docs/gate.md) - release gate: the tunnel under load on real relays, and its report
 - [versioning.md](docs/versioning.md) - versions: tags, releases, and which version runs where
 

@@ -87,8 +87,8 @@ type File struct {
 	Data     string    `yaml:"data"`
 	Debug    bool      `yaml:"debug"`
 	Stats    Stats     `yaml:"stats"`
-	Pprof Pprof `yaml:"pprof"`
-	Panel Panel `yaml:"panel"`
+	Pprof    Pprof     `yaml:"pprof"`
+	Panel    Panel     `yaml:"panel"`
 
 	// KeysPath is where the top-level crypto.keys_file was read from, a
 	// relative path taken against the config file; empty when the keys are
@@ -111,13 +111,14 @@ type File struct {
 // Panel configures the server's web panel: rooms and client keys managed
 // from a browser. It is process-wide like stats. ai-generated (panel).
 type Panel struct {
-	Listen    string `yaml:"listen"`     // host:port; empty disables the panel
-	Path      string `yaml:"path"`       // secret URL prefix
-	Password  string `yaml:"password"`   // admin password
-	Store     string `yaml:"store"`      // rooms and clients, relative to the config; default panel.json
-	Cert      string `yaml:"cert"`       // TLS certificate, required off loopback
-	Key       string `yaml:"key"`        // TLS key
-	PublicURL string `yaml:"public_url"` // base of subscription links, e.g. https://vpn.example.com:8443
+	Listen   string `yaml:"listen"`   // host:port; empty disables the panel
+	Path     string `yaml:"path"`     // secret URL prefix
+	Password string `yaml:"password"` // admin password
+	Store    string `yaml:"store"`    // rooms and clients, relative to the config; default panel.json
+	Cert     string `yaml:"cert"`     // TLS certificate, required off loopback
+	Key      string `yaml:"key"`      // TLS key
+	// ai-generated: accept public_url in existing configs with strict YAML decoding.
+	PublicURL string `yaml:"public_url,omitempty"`
 }
 
 // Stats configures the server's loopback /stats listener. It is process-wide

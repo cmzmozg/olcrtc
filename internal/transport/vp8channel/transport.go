@@ -311,7 +311,7 @@ func New(ctx context.Context, cfg transport.Config) (transport.Transport, error)
 		track, err = common.NewVideoTrack(ride.capability, "vp8channel", ride.trackOptions...)
 	}
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create video track: %w", err) // ai-generated: wrap the track constructor error.
 	}
 
 	tr := newStreamTransport(stream, track, cfg, opts)

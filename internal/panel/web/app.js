@@ -129,11 +129,6 @@ function clientRow(c) {
       el('button', { class: 'btn btn-sm btn-primary', onclick: () => showLinks(c) }, 'ССЫЛКИ'),
       el('button', { class: 'btn btn-sm', onclick: () => act(() => api('PATCH', 'clients/' + c.id, { disabled: !c.disabled })) },
         c.disabled ? 'ВКЛЮЧИТЬ' : 'ОТКЛЮЧИТЬ'),
-      el('button', { class: 'btn btn-sm', onclick: () => {
-        if (confirm('Выдать новую ссылку подписки? Старая перестанет работать.')) {
-          act(() => api('PATCH', 'clients/' + c.id, { rotate_sub: true })).then((ok) => ok && showLinks(c));
-        }
-      } }, 'НОВАЯ ПОДПИСКА'),
       el('button', { class: 'btn btn-sm btn-danger', onclick: () => {
         if (confirm('Удалить клиента ' + c.name + '? Его ключ перестанет работать во всех комнатах.')) {
           if (shownClient === c.id) hideLinks();
@@ -156,7 +151,6 @@ async function showLinks(c) {
     const data = await api('GET', 'clients/' + c.id + '/links');
     shownClient = c.id;
     $('links-name').textContent = '· ' + c.name;
-    $('links-sub').value = data.sub;
     $('links-list').replaceChildren(...data.links.map((l) => {
       const input = el('input', { class: 'field wide mono', readonly: '' });
       input.value = l.link;
@@ -172,7 +166,6 @@ async function showLinks(c) {
 function hideLinks() {
   shownClient = null;
   $('links').classList.add('hidden');
-  $('links-sub').value = '';
   $('links-list').replaceChildren();
 }
 
@@ -219,9 +212,6 @@ document.addEventListener('DOMContentLoaded', () => {
     act(() => api('POST', 'clients', { name: $('client-name').value, note: $('client-note').value }))
       .then((ok) => { if (ok) { $('client-name').value = ''; $('client-note').value = ''; } });
   });
-  for (const b of document.querySelectorAll('.copy[data-for]')) {
-    b.addEventListener('click', () => copy($(b.dataset.for)));
-  }
   $('links-close').addEventListener('click', hideLinks);
   api('GET', 'state').then(render).catch(() => {});
   setInterval(() => { if (state && !document.hidden) refreshView().catch(fail); }, 5000);

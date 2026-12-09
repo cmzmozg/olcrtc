@@ -24,10 +24,9 @@ type hostMetrics struct {
 }
 
 type monitor struct {
-	mu        sync.Mutex
-	started   time.Time
-	prevTotal uint64
-	prevIdle  uint64
+	monitorCPU // ai-generated: keep CPU counters on platforms that sample them.
+	mu         sync.Mutex
+	started    time.Time
 }
 
 type metricsView struct {

@@ -72,10 +72,10 @@ func TestJournalRecordsActionsWithoutSecrets(t *testing.T) {
 		t.Fatalf("unexpected targets or results: %s", raw)
 	}
 	clients := tp.p.store.snapshot().Clients
-	secrets := make([]string, 0, 7+2*len(clients))
+	secrets := make([]string, 0, 7+len(clients))
 	secrets = append(secrets, testPassword, testPath, vkRoom, "private-wrong-password", "private-client-name", "private-attacker-secret", "private-room-name")
 	for _, c := range clients {
-		secrets = append(secrets, c.Key, c.Sub)
+		secrets = append(secrets, c.Key)
 	}
 	for _, secret := range secrets {
 		if strings.Contains(string(raw), secret) {

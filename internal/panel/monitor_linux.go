@@ -11,8 +11,14 @@ import (
 	"syscall"
 )
 
+// ai-generated: hold the previous Linux CPU sample.
+type monitorCPU struct {
+	prevTotal uint64
+	prevIdle  uint64
+}
+
 // ai-generated: read host metrics independently so unavailable counters stay absent.
-func (m *monitor) host(path string) hostMetrics {
+func (m *monitorCPU) host(path string) hostMetrics {
 	var h hostMetrics
 	if raw, err := os.ReadFile("/proc/stat"); err == nil {
 		h.CPUPercent, h.CPUAvailable = m.cpu(strings.Fields(strings.SplitN(string(raw), "\n", 2)[0]))
@@ -41,7 +47,7 @@ func (m *monitor) host(path string) hostMetrics {
 }
 
 // ai-generated: calculate CPU use excluding guest ticks already included in user ticks.
-func (m *monitor) cpu(fields []string) (float64, bool) {
+func (m *monitorCPU) cpu(fields []string) (float64, bool) {
 	if len(fields) < 5 || fields[0] != "cpu" {
 		return 0, false
 	}

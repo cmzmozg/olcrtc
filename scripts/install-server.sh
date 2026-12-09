@@ -33,7 +33,6 @@ PANEL_PUBLIC=0
 PANEL_ENABLED=1
 CERT=""
 KEY=""
-PUBLIC_URL=""
 MODE="install"
 
 NAME="olcrtc"
@@ -64,7 +63,6 @@ usage() {
   --panel-public         слушать 0.0.0.0, нужны --cert и --key
   --cert <file>          TLS-сертификат публичной панели (копируется в /etc/olcrtc)
   --key <file>           TLS-ключ публичной панели (копируется в /etc/olcrtc)
-  --public-url <url>     адрес для ссылок подписки, например https://vpn.example.com:8884
   --no-panel             без панели: комната и ключ только из конфига
   --update               обновить бинарь, проверить, при сбое откатить
   --uninstall            снять службу (данные остаются)
@@ -85,7 +83,8 @@ while [ $# -gt 0 ]; do
         --panel-public)   PANEL_PUBLIC=1; shift ;;
         --cert)           CERT="${2:?}"; shift 2 ;;
         --key)            KEY="${2:?}"; shift 2 ;;
-        --public-url)     PUBLIC_URL="${2:?}"; shift 2 ;;
+        # ai-generated: accept the legacy installer argument without using it.
+        --public-url)     : "${2:?}"; shift 2 ;;
         --no-panel)       PANEL_ENABLED=0; shift ;;
         --update)         MODE="update"; shift ;;
         --uninstall)      MODE="uninstall"; shift ;;
@@ -180,7 +179,6 @@ write_config() {
             printf 'panel:\n  listen: "%s"\n  path: "%s"\n  password: "%s"\n  store: panel.json\n' \
                 "$listen" "$PANEL_PATH" "$PANEL_PASS"
             [ -z "$CERT" ] || printf '  cert: panel-cert.pem\n  key: panel-key.pem\n'
-            [ -z "$PUBLIC_URL" ] || printf '  public_url: "%s"\n' "$PUBLIC_URL"
         else
             printf 'crypto:\n  key: "%s"\n' "$(random_hex 32)"
         fi
@@ -296,7 +294,7 @@ else
     fi
     [[ "$PANEL_PATH" =~ ^[A-Za-z0-9_-]{8,}$ ]] || die "--panel-path: от 8 букв, цифр, - или _"
     [ "${#PANEL_PASS}" -ge 12 ] || die "--panel-password: от 12 символов"
-    [[ "$PANEL_PASS$ROOM$PUBLIC_URL" != *'"'* ]] || die "кавычки в значениях не поддерживаются"
+    [[ "$PANEL_PASS$ROOM" != *'"'* ]] || die "кавычки в значениях не поддерживаются"
     ( umask 077; write_config )
     say "конфиг: $CONF"
 fi

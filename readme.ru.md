@@ -140,7 +140,7 @@ curl -fsSL https://raw.githubusercontent.com/ghostlane-project/olcrtc/proofkit/i
 - [settings.md](docs/settings.ru.md) - матрица совместимости
 - [uri.md](docs/uri.ru.md) - формат URI клиента
 - [sub.md](docs/sub.ru.md) - формат подписки
-- [panel.md](docs/panel.ru.md) - веб-панель сервера: комнаты, ключи, ссылки, подписки, установка
+- [panel.md](docs/panel.ru.md) - веб-панель сервера: комнаты, ключи, ссылки, установка
 - [gate.md](docs/gate.ru.md) - release gate: туннель под нагрузкой на настоящих relay и его отчёт
 - [versioning.md](docs/versioning.ru.md) - версии: теги, релизы и какая версия где работает
 

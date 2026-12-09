@@ -325,8 +325,8 @@ func TestPanelClientKeyFollowsTheClient(t *testing.T) {
 	}
 	c := tp.addClient(t, "phone")
 	id := keyIDOf(t, c.Key)
-	if len(c.Key) != 64 || len(c.Sub) != 64 || !tp.p.keys.Ring().Has(id) {
-		t.Fatalf("a new client got key %d chars, sub %d chars, in ring %v", len(c.Key), len(c.Sub), tp.p.keys.Ring().Has(id))
+	if len(c.Key) != 64 || !tp.p.keys.Ring().Has(id) {
+		t.Fatalf("a new client got key %d chars, in ring %v", len(c.Key), tp.p.keys.Ring().Has(id))
 	}
 	if raw := tp.api(t, http.MethodGet, "state", nil, http.StatusOK); bytes.Contains(raw, []byte(c.Key)) {
 		t.Fatal("the state gives a client's key away")
@@ -348,7 +348,6 @@ func TestPanelClientKeyFollowsTheClient(t *testing.T) {
 }
 
 type linksBody struct {
-	Sub   string `json:"sub"`
 	Links []struct {
 		Room     string `json:"room"`
 		Link     string `json:"link"`
@@ -365,9 +364,6 @@ func TestPanelLinksCarryTheClientKeyIntoEveryRoom(t *testing.T) {
 	if err := json.Unmarshal(tp.api(t, http.MethodGet, "clients/"+c.ID+"/links", nil, http.StatusOK), &links); err != nil {
 		t.Fatal(err)
 	}
-	if links.Sub != tp.srv.URL+"/sub/"+c.Sub {
-		t.Fatalf("sub = %q", links.Sub)
-	}
 	if len(links.Links) != 2 {
 		t.Fatalf("%d links, want one per room", len(links.Links))
 	}
@@ -383,59 +379,29 @@ func TestPanelLinksCarryTheClientKeyIntoEveryRoom(t *testing.T) {
 	tp.api(t, http.MethodGet, "clients/nope/links", nil, http.StatusNotFound)
 }
 
-func TestPanelSubscriptionFollowsRoomsAndClient(t *testing.T) {
-	tp := startPanel(t, filepath.Join(t.TempDir(), "panel.json"))
-	tp.login(t)
-	room := tp.addRoom(t, "vk-2", vkRoom)
-	c := tp.addClient(t, "phone")
-	sub := func(token string, code int) string {
-		t.Helper()
-		anon := &http.Client{}
-		res, err := anon.Get(tp.srv.URL + "/sub/" + token)
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, _ := io.ReadAll(res.Body)
-		_ = res.Body.Close()
-		if res.StatusCode != code {
-			t.Fatalf("GET /sub = %d, want %d", res.StatusCode, code)
-		}
-		return string(raw)
+// ai-generated: verify that an existing client keeps its room link and its old subscription returns 404.
+func TestPanelLegacyClientGetsRoomLinksOnly(t *testing.T) {
+	store := filepath.Join(t.TempDir(), "panel.json")
+	data := `{"clients":[{"id":"phone","name":"phone","key":"` + configKey + `","sub":"old-token"}]}`
+	if err := os.WriteFile(store, []byte(data), storeMode); err != nil {
+		t.Fatal(err)
 	}
-	body := sub(c.Sub, http.StatusOK)
-	if !strings.HasPrefix(body, "#name: olcrtc\n") || strings.Count(body, "olcrtc://") != 2 ||
-		!strings.Contains(body, "##name: vk-2\n") || !strings.Contains(body, "#"+c.Key) {
-		t.Fatalf("subscription:\n%s", body)
+	tp := startPanel(t, store)
+	req := httptest.NewRequest(http.MethodGet, "/sub/old-token", http.NoBody)
+	res := httptest.NewRecorder()
+	tp.p.handler().ServeHTTP(res, req)
+	if res.Code != http.StatusNotFound {
+		t.Fatalf("old subscription status = %d", res.Code)
 	}
-	for _, line := range strings.Split(body, "\n") {
-		if strings.HasPrefix(line, "olcrtc://") {
-			if _, err := link.Parse(line); err != nil {
-				t.Fatalf("a subscription line does not parse: %v", err)
-			}
-		}
-	}
-	tp.api(t, http.MethodPatch, "rooms/"+room.ID, map[string]bool{"disabled": true}, http.StatusOK)
-	if body = sub(c.Sub, http.StatusOK); strings.Count(body, "olcrtc://") != 1 || strings.Contains(body, vkRoom+"#") {
-		t.Fatalf("a disabled room is still in the subscription:\n%s", body)
-	}
-	tp.api(t, http.MethodPatch, "clients/"+c.ID, map[string]bool{"rotate_sub": true}, http.StatusOK)
-	sub(c.Sub, http.StatusNotFound)
-	fresh := tp.p.store.snapshot().Clients[0]
-	sub(fresh.Sub, http.StatusOK)
-	tp.api(t, http.MethodPatch, "clients/"+c.ID, map[string]bool{"disabled": true}, http.StatusOK)
-	sub(fresh.Sub, http.StatusNotFound)
-	sub("nope", http.StatusNotFound)
-}
 
-func TestPanelPublicURLLeadsTheSubscription(t *testing.T) {
-	tp := startPanel(t, filepath.Join(t.TempDir(), "panel.json"))
-	tp.p.opts.PublicURL = "https://vpn.example.com:8443/"
 	tp.login(t)
-	c := tp.addClient(t, "phone")
-	var links linksBody
-	_ = json.Unmarshal(tp.api(t, http.MethodGet, "clients/"+c.ID+"/links", nil, http.StatusOK), &links)
-	if links.Sub != "https://vpn.example.com:8443/sub/"+c.Sub {
-		t.Fatalf("sub = %q", links.Sub)
+	var response map[string]json.RawMessage
+	raw := tp.api(t, http.MethodGet, "clients/phone/links", nil, http.StatusOK)
+	if err := json.Unmarshal(raw, &response); err != nil {
+		t.Fatal(err)
+	}
+	if len(response) != 1 || !bytes.Contains(response["links"], []byte("#"+configKey)) {
+		t.Fatalf("links = %s", raw)
 	}
 }
 

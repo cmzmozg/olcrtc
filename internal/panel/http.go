@@ -22,8 +22,7 @@ const (
 	createTimeout = 30 * time.Second
 )
 
-// handler is the panel's HTTP handler: the subscriptions at /sub/, the
-// panel itself under its secret path, and a 404 for everything else.
+// handler serves the panel under its secret path and returns 404 elsewhere.
 func (p *panel) handler() http.Handler {
 	api := http.NewServeMux()
 	api.HandleFunc("POST /api/login", p.audited(auditLogin, p.handleLogin))
@@ -41,7 +40,6 @@ func (p *panel) handler() http.Handler {
 	api.Handle("GET /", http.FileServerFS(web.Assets))
 
 	root := http.NewServeMux()
-	root.HandleFunc("GET /sub/{token}", p.handleSub)
 	root.Handle(p.prefix, http.StripPrefix(strings.TrimSuffix(p.prefix, "/"), api))
 	root.Handle("GET "+strings.TrimSuffix(p.prefix, "/"), http.RedirectHandler(p.prefix, http.StatusMovedPermanently))
 	return securityHeaders(root, p.opts.Cert != "")
@@ -295,13 +293,11 @@ func (p *panel) handleDeleteRoom(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// clientBody is what a client is added or edited with; RotateSub gives it a
-// new subscription token, so the old link stops working.
+// clientBody is what a client is added or edited with.
 type clientBody struct {
-	Name      *string `json:"name"`
-	Note      *string `json:"note"`
-	Disabled  *bool   `json:"disabled"`
-	RotateSub bool    `json:"rotate_sub"`
+	Name     *string `json:"name"`
+	Note     *string `json:"note"`
+	Disabled *bool   `json:"disabled"`
 }
 
 func (p *panel) handleAddClient(w http.ResponseWriter, r *http.Request) {
@@ -315,7 +311,7 @@ func (p *panel) handleAddClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	client := Client{
-		ID: newID(8), Name: name, Key: newID(32), Sub: newID(32),
+		ID: newID(8), Name: name, Key: newID(32),
 		Note: strings.TrimSpace(deref(body.Note)), Created: time.Now().UTC(),
 	}
 	r.SetPathValue("id", client.ID) // ai-generated: associate the created client with its journal entry.
@@ -350,9 +346,6 @@ func (p *panel) handleEditClient(w http.ResponseWriter, r *http.Request) {
 		if body.Disabled != nil {
 			c.Disabled = *body.Disabled
 		}
-		if body.RotateSub {
-			c.Sub = newID(32)
-		}
 		return nil
 	})
 }
@@ -369,8 +362,8 @@ func (p *panel) handleDeleteClient(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleLinks answers with a client's subscription address and its link in
-// every room.
+// handleLinks answers with a client's link in every room.
+// ai-generated: return room links without a subscription address.
 func (p *panel) handleLinks(w http.ResponseWriter, r *http.Request) {
 	data := p.store.snapshot()
 	i := indexOf(data.Clients, r.PathValue("id"), clientID)
@@ -383,12 +376,11 @@ func (p *panel) handleLinks(w http.ResponseWriter, r *http.Request) {
 	for _, room := range p.allRooms(data.Rooms) {
 		links = append(links, roomLink{Room: room.Name, Link: p.roomLink(room, client), Disabled: room.Disabled})
 	}
-	writeJSON(w, linksView{Sub: p.subURL(requestBase(r, p.opts.Cert != ""), client), Links: links})
+	writeJSON(w, linksView{Links: links})
 }
 
-// linksView is a client's subscription address and its link in every room.
+// linksView lists a client's room links.
 type linksView struct {
-	Sub   string     `json:"sub"`
 	Links []roomLink `json:"links"`
 }
 
@@ -396,28 +388,6 @@ type roomLink struct {
 	Room     string `json:"room"`
 	Link     string `json:"link"`
 	Disabled bool   `json:"disabled,omitempty"`
-}
-
-// handleSub serves a subscription to whoever holds its token. An unknown
-// token or a disabled client gets the 404 any other path gets.
-func (p *panel) handleSub(w http.ResponseWriter, r *http.Request) {
-	data := p.store.snapshot()
-	token := r.PathValue("token")
-	i := slices.IndexFunc(data.Clients, func(c Client) bool { return c.Sub == token })
-	if i < 0 || data.Clients[i].Disabled {
-		http.NotFound(w, r)
-		return
-	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
-	_, _ = w.Write([]byte(p.subscription(data.Clients[i], p.allRooms(data.Rooms))))
-}
-
-// requestBase is the scheme and host r reached the panel at.
-func requestBase(r *http.Request, tls bool) string {
-	if tls {
-		return "https://" + r.Host
-	}
-	return "http://" + r.Host
 }
 
 func deref[T any](v *T) T {

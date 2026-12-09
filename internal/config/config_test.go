@@ -18,6 +18,7 @@ const (
 	testDNSServer = "8.8.8.8:53"
 )
 
+// ai-generated: include the obsolete panel.public_url field in the config load test.
 func TestLoadAndApply(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "olcrtc.yaml")
@@ -53,6 +54,8 @@ traffic:
 gen:
   amount: 3
 debug: true
+panel:
+  public_url: https://panel.example.com:8884
 `
 	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 		t.Fatalf("write: %v", err)
