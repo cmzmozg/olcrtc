@@ -42,11 +42,14 @@ type Room struct {
 	Created   time.Time `json:"created"`
 }
 
-// Client is one user's key.
+// Client is one user's key. Room names the room a key was issued for: a
+// room added by its call link gets a link of its own at once, under a key
+// of its own, before any client is named.
 type Client struct {
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
 	Key      string    `json:"key"`
+	Room     string    `json:"room,omitempty"`
 	Note     string    `json:"note,omitempty"`
 	Disabled bool      `json:"disabled,omitempty"`
 	Created  time.Time `json:"created"`

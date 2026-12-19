@@ -94,6 +94,7 @@ function roomRow(r) {
     actions.append(el('span', { class: 'dim' }, 'из конфига'));
   } else {
     actions.append(
+      el('button', { class: 'btn btn-sm btn-primary', onclick: () => showRoomLink(r) }, 'ССЫЛКА'),
       el('button', { class: 'btn btn-sm', onclick: () => act(() => api('PATCH', 'rooms/' + r.id, { disabled: !r.disabled })) },
         r.disabled ? 'ВКЛЮЧИТЬ' : 'ВЫКЛЮЧИТЬ'),
       el('button', { class: 'btn btn-sm', onclick: () => renameRoom(r) }, 'ИЗМЕНИТЬ'),
@@ -111,6 +112,27 @@ function roomRow(r) {
     actions);
 }
 
+// ai-generated: a room's own link: issued with the room, shown on demand.
+async function showRoomLink(r) {
+  try {
+    const l = await api('POST', 'rooms/' + r.id + '/link', {});
+    shownClient = null;
+    render(await api('GET', 'state')); // a room that lost its key just got a new one
+    $('links-name').textContent = '· ' + l.room;
+    $('links-list').replaceChildren(linkRow(l));
+    $('links').classList.remove('hidden');
+    $('links').scrollIntoView({ behavior: 'smooth' });
+  } catch (err) { fail(err); }
+}
+
+function linkRow(l) {
+  const input = el('input', { class: 'field wide mono', readonly: '' });
+  input.value = l.link;
+  return el('div', { class: 'link-row' },
+    el('div', { class: 'label' }, l.room.toUpperCase() + (l.disabled ? ' (выключена)' : '')),
+    el('div', { class: 'row' }, input, copyButton(input)));
+}
+
 function renameRoom(r) {
   const name = prompt('Название комнаты', r.name);
   if (name === null) return;
@@ -124,7 +146,7 @@ function clientRow(c) {
     el('td', {}, c.name),
     el('td', {}, bytes(c.down) + ' / ' + bytes(c.up)),
     el('td', {}, new Date(c.created).toLocaleDateString()),
-    el('td', { class: 'cut', title: c.note || '' }, c.note || ''),
+    el('td', { class: 'cut', title: c.note || '' }, c.note || (c.room ? 'ключ комнаты' : '')),
     el('td', { class: 'actions' },
       el('button', { class: 'btn btn-sm btn-primary', onclick: () => showLinks(c) }, 'ССЫЛКИ'),
       el('button', { class: 'btn btn-sm', onclick: () => act(() => api('PATCH', 'clients/' + c.id, { disabled: !c.disabled })) },
@@ -151,13 +173,7 @@ async function showLinks(c) {
     const data = await api('GET', 'clients/' + c.id + '/links');
     shownClient = c.id;
     $('links-name').textContent = '· ' + c.name;
-    $('links-list').replaceChildren(...data.links.map((l) => {
-      const input = el('input', { class: 'field wide mono', readonly: '' });
-      input.value = l.link;
-      return el('div', { class: 'link-row' },
-        el('div', { class: 'label' }, l.room.toUpperCase() + (l.disabled ? ' (выключена)' : '')),
-        el('div', { class: 'row' }, input, copyButton(input)));
-    }));
+    $('links-list').replaceChildren(...data.links.map(linkRow));
     $('links').classList.remove('hidden');
     $('links').scrollIntoView({ behavior: 'smooth' });
   } catch (err) { fail(err); }
@@ -200,7 +216,17 @@ document.addEventListener('DOMContentLoaded', () => {
   });
   $('room-form').addEventListener('submit', (e) => {
     e.preventDefault();
-    act(() => api('POST', 'rooms', roomBody(false))).then((ok) => ok && resetRoomForm());
+    let added = null;
+    // ai-generated: a call link added shows its connection link at once.
+    act(async () => {
+      const s = await api('POST', 'rooms', roomBody(false));
+      added = s.rooms[s.rooms.length - 1];
+      return s;
+    }).then((ok) => {
+      if (!ok) return;
+      resetRoomForm();
+      if (added && !added.fixed) showRoomLink(added);
+    });
   });
   $('room-create').addEventListener('click', () => {
     if (!$('room-name').reportValidity()) return;

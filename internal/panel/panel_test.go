@@ -420,14 +420,109 @@ func TestPanelStoreOutlivesTheProcess(t *testing.T) {
 
 	again := startPanel(t, store)
 	data := again.p.store.snapshot()
-	if len(data.Rooms) != 1 || data.Rooms[0].ID != room.ID || len(data.Clients) != 1 ||
-		data.Clients[0].Key != c.Key || data.Clients[0].Note != "Anna" {
+	// ai-generated: the room's own key is stored beside the client's.
+	owner := ownerOf(data.Clients, room.ID)
+	if len(data.Rooms) != 1 || data.Rooms[0].ID != room.ID || len(data.Clients) != 2 || owner < 0 ||
+		data.Clients[owner].Name != "vk-2" {
+		t.Fatalf("store read back as %+v", data)
+	}
+	phone := data.Clients[1-owner]
+	if phone.ID != c.ID || phone.Key != c.Key || phone.Note != "Anna" {
 		t.Fatalf("store read back as %+v", data)
 	}
 	if !again.p.keys.Ring().Has(keyIDOf(t, c.Key)) {
 		t.Fatal("a stored client's key is not in the ring after a restart")
 	}
+	if !again.p.keys.Ring().Has(keyIDOf(t, data.Clients[owner].Key)) {
+		t.Fatal("a stored room's own key is not in the ring after a restart")
+	}
 	again.rooms.waitRunning(t, room.ID, true)
+}
+
+// A room added by its call link gets a link of its own at once, under a key
+// issued with the room. The link survives a lost key, which is issued again,
+// and a rename; the room's deletion takes its key away.
+//
+// ai-generated: the test.
+func TestPanelIssuesARoomItsOwnLink(t *testing.T) {
+	tp := startPanel(t, filepath.Join(t.TempDir(), "panel.json"))
+	tp.login(t)
+	room := tp.addRoom(t, "teams", "https://calls.myteam.mail.ru/join/abc123")
+	clients := tp.p.store.snapshot().Clients
+	j := ownerOf(clients, room.ID)
+	if j < 0 {
+		t.Fatalf("no key was issued with the room: %+v", clients)
+	}
+	owner := clients[j]
+	if !tp.p.keys.Ring().Has(keyIDOf(t, owner.Key)) {
+		t.Fatal("the key issued with the room is not in the ring")
+	}
+	var got roomLink
+	if err := json.Unmarshal(tp.api(t, http.MethodPost, "rooms/"+room.ID+"/link", nil, http.StatusOK), &got); err != nil {
+		t.Fatal(err)
+	}
+	l, err := link.Parse(got.Link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Room != "teams" || l.Room != room.URL || l.Key != owner.Key || l.Label != "teams" ||
+		l.Provider != room.Provider || l.Transport != room.Transport {
+		t.Fatalf("the room's link = %+v, %+v", got, l)
+	}
+
+	// A deleted key is issued again, under the room's new name.
+	tp.api(t, http.MethodPatch, "rooms/"+room.ID, map[string]string{"name": "Алматы"}, http.StatusOK)
+	tp.api(t, http.MethodDelete, "clients/"+owner.ID, nil, http.StatusOK)
+	if tp.p.keys.Ring().Has(keyIDOf(t, owner.Key)) {
+		t.Fatal("the deleted key is still in the ring")
+	}
+	tp.api(t, http.MethodPost, "rooms/"+room.ID+"/link", nil, http.StatusOK)
+	clients = tp.p.store.snapshot().Clients
+	if j = ownerOf(clients, room.ID); j < 0 || clients[j].Key == owner.Key || clients[j].Name != "Алматы" {
+		t.Fatalf("the room's key was not issued again: %+v", clients)
+	}
+	if n := len(tp.state(t).Clients); n != 1 {
+		t.Fatalf("%d clients after the room's key was issued again, want 1", n)
+	}
+
+	// An unknown room has no link of its own.
+	tp.api(t, http.MethodPost, "rooms/nope/link", nil, http.StatusNotFound)
+
+	tp.api(t, http.MethodDelete, "rooms/"+room.ID, nil, http.StatusOK)
+	if clients = tp.p.store.snapshot().Clients; len(clients) != 0 {
+		t.Fatalf("the room's key outlived the room: %+v", clients)
+	}
+}
+
+// A client of the user's own keeps its links in every room, labelled with
+// both names, beside the link of the room's own key.
+//
+// ai-generated: the test.
+func TestPanelClientLinksBesideARoomsOwn(t *testing.T) {
+	tp := startPanel(t, filepath.Join(t.TempDir(), "panel.json"))
+	tp.login(t)
+	room := tp.addRoom(t, "teams", "https://calls.myteam.mail.ru/join/abc123")
+	c := tp.addClient(t, "phone")
+	var view linksView
+	if err := json.Unmarshal(tp.api(t, http.MethodGet, "clients/"+c.ID+"/links", nil, http.StatusOK), &view); err != nil {
+		t.Fatal(err)
+	}
+	var mine roomLink
+	if err := json.Unmarshal(tp.api(t, http.MethodPost, "rooms/"+room.ID+"/link", nil, http.StatusOK), &mine); err != nil {
+		t.Fatal(err)
+	}
+	var found bool
+	for _, l := range view.Links {
+		if l.Room == "teams" {
+			found = strings.HasSuffix(l.Link, "#"+c.Key+"$phone / teams")
+		}
+	}
+	if !found {
+		t.Fatalf("the client's link in the room = %+v", view.Links)
+	}
+	if strings.Contains(mine.Link, "#"+c.Key) || !strings.HasSuffix(mine.Link, "$teams") {
+		t.Fatalf("the room's own link = %q", mine.Link)
+	}
 }
 
 func TestPanelRefusesABadStore(t *testing.T) {

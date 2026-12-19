@@ -33,6 +33,7 @@ func (p *panel) handler() http.Handler {
 	api.HandleFunc("POST /api/rooms", p.audited("room-create", p.auth.require(p.handleAddRoom)))
 	api.HandleFunc("PATCH /api/rooms/{id}", p.audited("room-update", p.auth.require(p.handleEditRoom)))
 	api.HandleFunc("DELETE /api/rooms/{id}", p.audited("room-delete", p.auth.require(p.handleDeleteRoom)))
+	api.HandleFunc("POST /api/rooms/{id}/link", p.audited("room-link", p.auth.require(p.handleRoomLink)))
 	api.HandleFunc("POST /api/clients", p.audited("client-create", p.auth.require(p.handleAddClient)))
 	api.HandleFunc("PATCH /api/clients/{id}", p.audited("client-update", p.auth.require(p.handleEditClient)))
 	api.HandleFunc("DELETE /api/clients/{id}", p.audited("client-delete", p.auth.require(p.handleDeleteClient)))
@@ -152,10 +153,12 @@ type roomView struct {
 	Fixed bool `json:"fixed,omitempty"`
 }
 
-// clientView is a client as the panel shows it, without its key.
+// clientView is a client as the panel shows it, without its key. Room names
+// the room whose own key it is.
 type clientView struct {
 	ID       string    `json:"id"`
 	Name     string    `json:"name"`
+	Room     string    `json:"room,omitempty"`
 	Note     string    `json:"note,omitempty"`
 	Disabled bool      `json:"disabled,omitempty"`
 	Created  time.Time `json:"created"`
@@ -175,7 +178,8 @@ func (p *panel) handleState(w http.ResponseWriter, _ *http.Request) {
 		id, _ := crypto.KeyIDFromHex(c.Key)
 		t := traffic[id]
 		clients = append(clients, clientView{
-			ID: c.ID, Name: c.Name, Note: c.Note, Disabled: c.Disabled, Created: c.Created, Up: t.Up, Down: t.Down,
+			ID: c.ID, Name: c.Name, Room: c.Room, Note: c.Note, Disabled: c.Disabled, Created: c.Created,
+			Up: t.Up, Down: t.Down,
 		})
 	}
 	writeJSON(w, stateView{
@@ -221,8 +225,44 @@ func (p *panel) handleAddRoom(w http.ResponseWriter, r *http.Request) {
 	r.SetPathValue("id", room.ID) // ai-generated: associate the created room with its journal entry.
 	p.change(w, r, func(d *storeData) error {
 		d.Rooms = append(d.Rooms, room)
+		// ai-generated: the room's own link is issued with the room, so a
+		// call link added here has its olcrtc:// link at once.
+		d.Clients = append(d.Clients, roomOwner(room))
 		return nil
 	})
+}
+
+// handleRoomLink answers with the room's own link. A room whose key was
+// deleted is issued a new one here: one call room keeps one link of its own.
+//
+// ai-generated: the whole handler.
+func (p *panel) handleRoomLink(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var room Room
+	var link string
+	err := p.store.update(func(d *storeData) error {
+		i := indexOf(d.Rooms, id, roomID)
+		if i < 0 {
+			return ErrNotFound
+		}
+		room = d.Rooms[i]
+		j := ownerOf(d.Clients, room.ID)
+		if j < 0 {
+			d.Clients = append(d.Clients, roomOwner(room))
+			j = len(d.Clients) - 1
+		}
+		link = p.roomLink(room, d.Clients[j])
+		return nil
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if err := p.apply(r.Context()); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, roomLink{Room: room.Name, Link: link, Disabled: room.Disabled})
 }
 
 // newRoom builds the room body asks for, creating it on its provider when
@@ -268,6 +308,10 @@ func (p *panel) handleEditRoom(w http.ResponseWriter, r *http.Request) {
 			if room.Name, err = cleanName(*body.Name); err != nil {
 				return err
 			}
+			// ai-generated: the room's own key carries the room's name.
+			if j := ownerOf(d.Clients, room.ID); j >= 0 {
+				d.Clients[j].Name = room.Name
+			}
 		}
 		if body.URL != nil {
 			if room.URL, err = cleanRoom(*body.URL); err != nil {
@@ -289,6 +333,10 @@ func (p *panel) handleDeleteRoom(w http.ResponseWriter, r *http.Request) {
 			return ErrNotFound
 		}
 		d.Rooms = slices.Delete(d.Rooms, i, i+1)
+		// ai-generated: the room's own key goes with the room.
+		if j := ownerOf(d.Clients, id); j >= 0 {
+			d.Clients = slices.Delete(d.Clients, j, j+1)
+		}
 		return nil
 	})
 }

@@ -8,7 +8,7 @@ let refreshing = false;
 let viewGeneration = 0;
 const ACTIONS = {
   login: 'Вход', logout: 'Выход', 'room-create': 'Добавление комнаты',
-  'room-update': 'Изменение комнаты', 'room-delete': 'Удаление комнаты',
+  'room-update': 'Изменение комнаты', 'room-delete': 'Удаление комнаты', 'room-link': 'Ссылка комнаты',
   'client-create': 'Добавление клиента', 'client-update': 'Изменение клиента',
   'client-delete': 'Удаление клиента', 'client-links': 'Просмотр ссылок',
 };
