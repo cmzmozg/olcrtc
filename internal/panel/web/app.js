@@ -233,11 +233,6 @@ document.addEventListener('DOMContentLoaded', () => {
     act(() => api('POST', 'rooms', roomBody(true))).then((ok) => ok && resetRoomForm());
   });
   $('room-provider').addEventListener('change', updateCreate);
-  $('client-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    act(() => api('POST', 'clients', { name: $('client-name').value, note: $('client-note').value }))
-      .then((ok) => { if (ok) { $('client-name').value = ''; $('client-note').value = ''; } });
-  });
   $('links-close').addEventListener('click', hideLinks);
   api('GET', 'state').then(render).catch(() => {});
   setInterval(() => { if (state && !document.hidden) refreshView().catch(fail); }, 5000);

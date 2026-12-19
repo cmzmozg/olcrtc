@@ -53,16 +53,12 @@
 
   <section class="card">
     <div class="micro">КЛИЕНТЫ</div>
-    <form class="row" id="client-form">
-      <input class="field" id="client-name" placeholder="имя устройства" maxlength="64" required>
-      <input class="field wide" id="client-note" placeholder="заметка">
-      <button class="btn btn-primary" type="submit">НОВЫЙ КЛИЕНТ</button>
-    </form>
+    <!-- ai-generated: no client form: a room brings its own client. -->
     <table class="list">
       <thead><tr><th>ИМЯ</th><th>ТРАФИК ↓ / ↑</th><th>СОЗДАН</th><th>ЗАМЕТКА</th><th></th></tr></thead>
       <tbody id="clients"></tbody>
     </table>
-    <div class="hint">Трафик завершённых потоков с запуска сервера.</div>
+    <div class="hint">Клиент создаётся вместе с комнатой, вручную его не добавляют. Трафик завершённых потоков с запуска сервера.</div>
   </section>
 
   <section class="card hidden" id="links">
