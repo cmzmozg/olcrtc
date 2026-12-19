@@ -99,7 +99,7 @@ func (f *lifecycleSFU) command(ctx context.Context, conn *websocket.Conn, raw []
 	if err := json.Unmarshal(raw, &frame); err != nil {
 		return err
 	}
-	if frame.Command == "hangup" {
+	if frame.Command == commandHangup {
 		return nil
 	}
 	f.mu.Lock()
@@ -134,7 +134,7 @@ func (f *lifecycleSFU) command(ctx context.Context, conn *websocket.Conn, raw []
 	f.peers = append(f.peers, peer)
 	f.mu.Unlock()
 	return conn.WriteJSON(map[string]any{
-		"notification": noteProducer, "sessionId": strconv.FormatInt(frame.Sequence, 10), "description": offer,
+		"notification": noteProducer, fieldSessionID: strconv.FormatInt(frame.Sequence, 10), "description": offer,
 	})
 }
 

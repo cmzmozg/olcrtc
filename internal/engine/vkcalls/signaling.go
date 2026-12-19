@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -49,19 +50,68 @@ const (
 	// Wire field names and values used more than once.
 	fieldSequence    = "sequence"
 	fieldDescription = "description"
+	fieldSessionID   = "sessionId"
 	fieldPeerID      = "peerId"
 	noteConnection   = "connection"
 	noteTopology     = "topology-changed"
-	noteProducer     = "producer-updated" // ai-generated: shared offer notification vocabulary.
+	noteProducer     = "producer-updated"
+	commandHangup    = "hangup"
 	frameTypeError   = "error"
 	reasonHungup     = "HUNGUP"
 	topologyServer   = "SERVER"
+)
 
-	// capabilitiesBitmask is the feature set this engine actually implements:
-	// unified plan, single session and the producer-command data channel. The
-	// SDK reference mask is a diagnostic control in the spike, not a constant
-	// to copy (spec 7.4).
-	capabilitiesBitmask = "2F7F"
+// clientProfile is the wire constants that tell the okcalls signaling family
+// which client is speaking. VK Calls speaks as VK; VK Teams (vkteams) rides
+// the same SFU with its own client type, protocol version, capability mask
+// and identity query vkteams spike, sections 1 and 12.4).
+//
+// ai-generated: the type and the two profiles vkteams carrier).
+type clientProfile struct {
+	clientType   string // WS query clientType
+	appVersion   string // WS query appVersion
+	version      string // WS query version, the join's protocolVersion
+	capabilities string // WS query capabilities mask, hex upper
+	// origin is the Origin/Referer base the dial sends. The SFU checks
+	// neither; the values are the web clients' own.
+	origin string
+	// selfKey is the endpoint query key naming this participant. The
+	// VK_TEAMS endpoint names the connection's peerId; its externalUserId
+	// (<sn>@guest) is never a conversation participant id.
+	selfKey string
+	// mediaSettings is the change-media-settings payload: the flags each
+	// client may set. The VK_TEAMS backend answers chgMs.prohibited to a
+	// settings blob that enables animoji (probed live, 2026-12-13), so its
+	// profile carries no animoji flag at all.
+	// The maps are frozen wire constants; nothing mutates them.
+	mediaSettings map[string]any
+	// watchesStall has the session judge its own link (stall.go) and report
+	// every lost link up before it rejoins. VK_TEAMS only: VK Calls keeps
+	// its behaviour. ai-generated: this field.
+	watchesStall bool
+}
+
+//nolint:gochecknoglobals // the fixed wire profiles of the two clients
+var (
+	vkProfile = clientProfile{
+		clientType: "VK", appVersion: "1.1", version: "5",
+		capabilities: "2F7F", origin: "https://vk.com", selfKey: "userId",
+		mediaSettings: map[string]any{
+			"isAudioEnabled": false, "isVideoEnabled": false,
+			"isScreenSharingEnabled": false, "isFastScreenSharingEnabled": false,
+			"isAudioSharingEnabled": false, "isAnimojiEnabled": true,
+		},
+	}
+	vkTeamsProfile = clientProfile{
+		clientType: "VK_TEAMS", appVersion: "0.0.0", version: "6",
+		capabilities: "253F", origin: "https://myteam.mail.ru", selfKey: fieldPeerID,
+		mediaSettings: map[string]any{
+			"isAudioEnabled": false, "isVideoEnabled": false,
+			"isScreenSharingEnabled": false, "isFastScreenSharingEnabled": false,
+			"isAudioSharingEnabled": false,
+		},
+		watchesStall: true,
+	}
 )
 
 // notification is one server frame. Only the fields the engine acts on are
@@ -102,6 +152,9 @@ type signalingClient struct {
 	self     string
 	// silence: how long readLoop waits for any frame (signalingSilence).
 	silence time.Duration
+	// leaveOnSilence: a socket ended by its silence sends the hangup first
+	// (VK_TEAMS, watchesStall). ai-generated: this field.
+	leaveOnSilence bool
 
 	notifications chan notification
 	closed        chan struct{}
@@ -110,18 +163,21 @@ type signalingClient struct {
 }
 
 // dialSignaling opens the signaling socket. The endpoint comes from the auth
-// provider's join response and already carries the token and userId query.
+// provider's join response and already carries the token and the identity
+// query; the profile names the client the query speaks for.
 // ai-generated: initialize cancelable writer ownership and reader completion.
-func dialSignaling(ctx context.Context, endpoint string, resolver protect.Lookup) (*signalingClient, error) {
-	return dialSignalingWithin(ctx, endpoint, resolver, signalingSilence)
+func dialSignaling(
+	ctx context.Context, endpoint string, p clientProfile, resolver protect.Lookup,
+) (*signalingClient, error) {
+	return dialSignalingWithin(ctx, endpoint, p, resolver, signalingSilence)
 }
 
 // dialSignalingWithin is dialSignaling with the read silence given (tests
 // shorten it).
 func dialSignalingWithin(
-	ctx context.Context, endpoint string, resolver protect.Lookup, silence time.Duration,
+	ctx context.Context, endpoint string, p clientProfile, resolver protect.Lookup, silence time.Duration,
 ) (*signalingClient, error) {
-	target, err := signalingURL(endpoint)
+	target, err := signalingURL(endpoint, p)
 	if err != nil {
 		return nil, err
 	}
@@ -129,64 +185,81 @@ func dialSignalingWithin(
 	dialer.WriteBufferSize = signalingWriteBuffer
 	if parsed, parseErr := url.Parse(target); parseErr == nil {
 		q := parsed.Query()
-		for _, k := range []string{"token", "userId", "conversationId", fieldPeerID} {
+		for _, k := range []string{"token", "userId", "externalUserId", "conversationId", fieldPeerID} {
 			if q.Has(k) {
-				q.Set(k, "<r>")
+				q.Set(k, "redacted")
 			}
 		}
 		logger.Debugf("vkcalls: signaling url %s?%s", parsed.Path, q.Encode())
 	}
 	conn, response, err := dialer.DialContext(ctx, target, http.Header{
-		"Origin":  {"https://vk.com"},
-		"Referer": {"https://vk.com/"},
+		"Origin":  {p.origin},
+		"Referer": {p.origin + "/"},
 	})
 	if response != nil && response.Body != nil {
 		_ = response.Body.Close()
 	}
 	if err != nil {
-		return nil, fmt.Errorf("vkcalls: signaling dial: %w", err)
+		return nil, fmt.Errorf("vkcalls: signaling dial: %w", withoutURL(err))
 	}
 	client := &signalingClient{
-		conn:          conn,
-		writeGate:     make(chan struct{}, 1),
-		self:          selfParticipant(endpoint),
-		silence:       silence,
-		notifications: make(chan notification, 16),
-		closed:        make(chan struct{}),
-		readDone:      make(chan struct{}),
+		conn:           conn,
+		writeGate:      make(chan struct{}, 1),
+		self:           selfParticipant(endpoint, p),
+		silence:        silence,
+		notifications:  make(chan notification, 16),
+		closed:         make(chan struct{}),
+		leaveOnSilence: p.watchesStall, // ai-generated (the VK_TEAMS stall)
+		readDone:       make(chan struct{}),
 	}
 	go client.readLoop() //nolint:contextcheck // the owned socket outlives its dial context
 	return client, nil
 }
 
 // signalingURL extends the join endpoint with the client parameters the SDK
-// sends on a fresh join. A peer id belongs to a retry join only; carrying it
-// on a fresh join makes the SFU answer the session differently.
-func signalingURL(endpoint string) (string, error) {
+// sends on a fresh join; the profile carries the constants that differ
+// between the VK and VK_TEAMS clients. A peer id belongs to a retry join
+// only; carrying it on a fresh join makes the SFU answer the session
+// differently.
+func signalingURL(endpoint string, p clientProfile) (string, error) {
 	u, err := url.Parse(endpoint)
 	// ws:// is the local-test transport; production endpoints arrive from the
 	// auth provider, which accepts only wss.
+	// The endpoint carries the join token: url.Parse's error quotes it, so
+	// it is never wrapped.
 	if err != nil || (u.Scheme != "wss" && u.Scheme != "ws") {
-		return "", fmt.Errorf("%w: %w", ErrSignalingEndpoint, err)
+		return "", ErrSignalingEndpoint
 	}
 	q := u.Query()
 	q.Set("platform", "WEB")
-	q.Set("appVersion", "1.1")
-	q.Set("version", "5")
+	q.Set("appVersion", p.appVersion)
+	q.Set("version", p.version)
 	q.Set("device", "browser")
-	q.Set("capabilities", capabilitiesBitmask)
-	q.Set("clientType", "VK")
+	q.Set("capabilities", p.capabilities)
+	q.Set("clientType", p.clientType)
 	q.Set("tgt", "join")
 	u.RawQuery = q.Encode()
 	return u.String(), nil
 }
 
-func selfParticipant(endpoint string) string {
+// withoutURL strips the URL a *url.Error quotes (the signalling endpoint
+// carries the join token) and keeps what failed and why.
+//
+// ai-generated: the function (vkteams v0.18.0, log hygiene).
+func withoutURL(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		return fmt.Errorf("%s: %w", ue.Op, ue.Err)
+	}
+	return err
+}
+
+func selfParticipant(endpoint string, p clientProfile) string {
 	u, err := url.Parse(endpoint)
 	if err != nil {
 		return ""
 	}
-	return u.Query().Get("userId")
+	return u.Query().Get(p.selfKey)
 }
 
 // Self returns this session's participant id.
@@ -220,6 +293,7 @@ func (c *signalingClient) readLoop() {
 		}
 		messageType, data, err := c.conn.ReadMessage()
 		if err != nil {
+			c.leaveIfSilent(err)
 			return
 		}
 		if messageType != websocket.TextMessage {
@@ -355,6 +429,20 @@ func (c *signalingClient) write(messageType int, data []byte) error {
 	return c.writeLocked(ctx, messageType, data)
 }
 
+// leaveIfSilent sends the hangup on a VK_TEAMS socket its silence ended. A
+// socket that outlived a frozen process is often still open at VK's end:
+// without the hangup the old guest stays in the room until VK times it out
+// (116 s in the live run of 2026-12-18), beside the new guest the rejoin
+// brings. A socket the peer closed refuses the write, which is harmless.
+//
+// ai-generated: the whole function (the VK_TEAMS stall).
+func (c *signalingClient) leaveIfSilent(err error) {
+	var netErr net.Error
+	if c.leaveOnSilence && errors.As(err, &netErr) && netErr.Timeout() {
+		c.hangup(context.Background())
+	}
+}
+
 // hangup leaves best-effort; an occupied writer is interrupted by shutdown.
 // ai-generated: never wait for writer ownership during socket teardown.
 func (c *signalingClient) hangup(ctx context.Context) {
@@ -366,7 +454,8 @@ func (c *signalingClient) hangup(ctx context.Context) {
 	default:
 		return
 	}
-	raw, err := json.Marshal(map[string]any{"command": "hangup", fieldSequence: c.sequence + 1, "reason": reasonHungup})
+	frame := map[string]any{"command": commandHangup, fieldSequence: c.sequence + 1, "reason": reasonHungup}
+	raw, err := json.Marshal(frame)
 	if err != nil {
 		return
 	}
